@@ -1,150 +1,75 @@
-name: Site
-
-# Deploys the portfolio to https://fuckyoustan.github.io/
-#
-# The site source lives in fuckyoustan/Serenity-Astro-Portfolio. This
-# workflow clones that repository at build time, so there is a single
-# source of truth for the portfolio. It runs:
-#   - on every push to main (changes to this repo's config)
-#   - every 30 minutes, to pick up new commits in the source repo
-#     automatically
-#   - manually from the Actions tab ("force" rebuilds even if the source
-#     commit is unchanged)
+name: Deploy portfolio
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      force:
-        description: Rebuild even if the source commit is unchanged
-        type: boolean
-        default: false
   schedule:
-    - cron: "*/30 * * * *"
+    # 02:17 WIB (UTC+7) daily — keeps the site in sync with the source repo
+    - cron: '17 19 * * *'
 
 permissions:
-  contents: write   # commit the deployed source sha back to source.sha
+  contents: read
   pages: write
   id-token: write
 
-# One deploy at a time; never cancel an in-flight deploy.
 concurrency:
   group: pages
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    outputs:
-      pages_enabled: ${{ steps.pagescheck.outputs.enabled }}
-      changed: ${{ steps.check.outputs.changed }}
-      source_sha: ${{ steps.check.outputs.sha }}
     steps:
-      - name: Checkout
+      - name: Checkout portfolio source
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          repository: fuckyoustan/Serenity-Astro-Portfolio
+          ref: main
 
-      - name: Check the source repo for new commits
-        id: check
-        env:
-          FORCE: ${{ github.event.inputs.force }}
-        run: |
-          SRC_SHA=$(git ls-remote https://github.com/fuckyoustan/Serenity-Astro-Portfolio.git HEAD | cut -f1)
-          LAST_SHA=$(cat source.sha 2>/dev/null || true)
-          echo "sha=$SRC_SHA" >> "$GITHUB_OUTPUT"
-          echo "source HEAD: $SRC_SHA"
-          echo "last deploy: $LAST_SHA"
-          if [ "$FORCE" = "true" ] || [ "$SRC_SHA" != "$LAST_SHA" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "Source repo unchanged since the last deploy."
-          fi
-
-      # configure-pages tries to create the Pages site automatically, but
-      # creating a site is admin-only, so the workflow token may not be
-      # allowed to. pagescheck notices that and skips the run with a
-      # friendly notice until the owner enables Pages once:
-      # Settings > Pages > Source "GitHub Actions".
-      - uses: actions/configure-pages@v5
-        if: steps.check.outputs.changed == 'true'
-        continue-on-error: true
-        with:
-          enablement: true
-
-      - name: Check that GitHub Pages is enabled
-        id: pagescheck
-        if: steps.check.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "::notice title=Pages not enabled yet::Open Settings > Pages, set Source to 'GitHub Actions', then re-run this workflow to publish https://fuckyoustan.github.io"
-          fi
-
-      - name: Clone the source repo
-        if: steps.check.outputs.changed == 'true' && steps.pagescheck.outputs.enabled == 'true'
-        run: |
-          rm -rf /tmp/src
-          git clone --depth 1 https://github.com/fuckyoustan/Serenity-Astro-Portfolio.git /tmp/src
-
-      - uses: actions/setup-node@v4
-        if: steps.check.outputs.changed == 'true' && steps.pagescheck.outputs.enabled == 'true'
+      - name: Setup Node
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: /tmp/src/package-lock.json
 
       - name: Install dependencies
-        if: steps.check.outputs.changed == 'true' && steps.pagescheck.outputs.enabled == 'true'
         run: npm ci
-        working-directory: /tmp/src
 
       - name: Build site
-        if: steps.check.outputs.changed == 'true' && steps.pagescheck.outputs.enabled == 'true'
+        run: npm run build
         env:
           SITE_URL: https://fuckyoustan.github.io
-          ASTRO_BASE: /
-        run: npm run build
-        working-directory: /tmp/src
 
-      - name: Stage the build output
-        if: steps.check.outputs.changed == 'true' && steps.pagescheck.outputs.enabled == 'true'
-        run: |
-          rm -rf site-out
-          mkdir site-out
-          cp -a /tmp/src/dist/. site-out/
-
-      - uses: actions/upload-pages-artifact@v3
-        if: steps.check.outputs.changed == 'true' && steps.pagescheck.outputs.enabled == 'true'
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
-          path: ./site-out
+          path: dist
 
   deploy:
     needs: build
-    if: needs.build.outputs.changed == 'true' && needs.build.outputs.pages_enabled == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      # Tries to enable Pages (needs the repo setting or a PAT with Pages
+      # permission). If it cannot, the step warns and deploy is skipped —
+      # the workflow goes green again and deploys automatically once
+      # Settings -> Pages -> Source: GitHub Actions has been enabled.
+      - name: Enable Pages if not yet enabled
+        id: enable
+        continue-on-error: true
+        uses: actions/configure-pages@v5
         with:
-          fetch-depth: 0
+          enablement: true
+
       - name: Deploy to GitHub Pages
         id: deployment
+        if: steps.enable.outcome == 'success'
         uses: actions/deploy-pages@v4
-      - name: Record the deployed source sha
+
+      - name: Skipped (Pages not enabled yet)
+        if: steps.enable.outcome != 'success'
         run: |
-          echo "${{ needs.build.outputs.source_sha }}" > source.sha
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add source.sha
-          git commit -m "chore: record deployed source sha" || echo "no change to record"
-          git push
+          echo "::warning::GitHub Pages is not enabled on this repo yet. Enable it once via Settings -> Pages -> Source: GitHub Actions, and the next run will deploy https://fuckyoustan.github.io automatically."
