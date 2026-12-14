@@ -27,14 +27,18 @@ jobs:
           repository: fuckyoustan/Serenity-Astro-Portfolio
           ref: main
 
+      # No `cache: npm` on purpose: the source repo tracks only package.json
+      # (no package-lock.json), and setup-node fails with
+      # "Dependencies lock file is not found" when no lock file exists.
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        # `npm ci` requires a committed package-lock.json; the source repo
+        # has none, so resolve versions at install time instead.
+        run: npm install --no-audit --no-fund
 
       - name: Build site
         run: npm run build
